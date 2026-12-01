@@ -17,6 +17,11 @@ curl -fsSL -o /tmp/coi-build.sh \
 bash /tmp/coi-build.sh
 rm -f /tmp/coi-build.sh
 
+# ACP adapters use the system Node.js installed by coi.
+npm install --global --prefix /usr/local \
+	@agentclientprotocol/codex-acp \
+	@agentclientprotocol/claude-agent-acp
+
 # Its cleanup drops the apt lists again
 apt-get update
 apt-get -y upgrade
