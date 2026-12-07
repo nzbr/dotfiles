@@ -1,21 +1,23 @@
 #!/bin/bash
 # vim: syntax=sh
-# Attach to the tmux session in the coi container of the current directory, or
-# start a container with a plain shell in it.
+# Attach to the tmux session in the coi container of the current directory or
+# of a parent directory, or start a container with a plain shell in it.
 set -euo pipefail
 
 usage() {
 	cat <<-'EOF'
 		Usage: c [options]
 
-		Attach to the coi container of the current directory, or start one with a
-		plain shell if there is none.
+		Attach to the coi container of the current directory, or to a running one
+		of the closest parent directory that has one. Start a container with a
+		plain shell in the current directory if there is neither.
 
-		  -n, --new           delete the container for this workspace first, so the
-		                      shell starts in a fresh one
+		  -n, --new           ignore parent directories and delete the container of
+		                      the current directory first, so the shell starts in a
+		                      fresh one there
 		  -f, --force         with --new: kill the container instead of giving it a
 		                      grace period
-		      --shutdown      delete the container for this workspace and stop
+		      --shutdown      delete the container this would attach to, and stop
 		      --kill          the same, but without the grace period
 		  -p, --profile NAME  profile for a container started by this invocation
 		  -s, --slot N        only consider slot N, and start the container there
@@ -71,16 +73,31 @@ workspace="$(pwd -P)"
 # canonicalized paths instead of the strings.
 containers=()
 statuses=()
-while IFS=$'\t' read -r ws name status; do
+mounts=()
+matched=""
+while IFS=$'\t' read -r ws mount name status; do
 	[ -n "$name" ] || continue
-	[ "$(realpath -m -- "$ws")" == "$workspace" ] || continue
+	ws="$(realpath -m -- "$ws")"
 	# The slot is the last segment of the container name
 	[ -z "$slot" ] || [ "${name##*-}" == "$slot" ] || continue
+	if [ "$ws" != "$workspace" ]; then
+		! $new || continue
+		[[ "$workspace" == "$ws"/* && "${status,,}" == running ]] || continue
+	fi
+	# The closest workspace wins
+	[ ${#ws} -ge ${#matched} ] || continue
+	if [ "$ws" != "$matched" ]; then
+		matched="$ws"
+		containers=()
+		statuses=()
+		mounts=()
+	fi
 	containers+=("$name")
 	statuses+=("$status")
+	mounts+=("$mount")
 done < <(
 	coi container list --format json |
-		jq -r '.[] | (.devices.workspace.source // .expanded_devices.workspace.source // empty) as $ws | [$ws, .name, .status] | @tsv'
+		jq -r '.[] | (.devices.workspace // .expanded_devices.workspace // empty) as $ws | [$ws.source, $ws.path, .name, .status] | @tsv'
 )
 
 if [ -n "$stop" ]; then
@@ -105,9 +122,12 @@ fi
 if [ ${#containers[@]} -gt 0 ]; then
 	container="${containers[0]}"
 	status="${statuses[0]}"
+	# Where the current directory is inside the container, for a new tmux session
+	cwd="${mounts[0]}${workspace#"$matched"}"
 	if [ ${#containers[@]} -gt 1 ]; then
 		echo "Multiple containers for this workspace (${containers[*]}), using $container" >&2
 	fi
+	[ "$matched" == "$workspace" ] || echo "Using $container of $matched" >&2
 	[ -z "$profile" ] || echo "--profile only applies to a container started by this invocation" >&2
 
 	if [[ "${status,,}" != running ]]; then
@@ -158,7 +178,7 @@ if [ ${#containers[@]} -gt 0 ]; then
 	# has nothing left to attach to.
 	exec coi container exec "$container" \
 		--user 1000 --group 1000 "${env[@]}" \
-		--tty -- tmux new-session -A -s "coi-$container"
+		--tty -- tmux new-session -A -s "coi-$container" -c "$cwd"
 fi
 
 # Only the `coi shell` path seeds the host's claude config and the sandbox
