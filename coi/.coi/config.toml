@@ -34,6 +34,9 @@ permission_mode = "interactive"
 # the host's files point to that instead.
 auto_context = false
 
+[git]
+strip_attribution = false
+
 # NIX
 
 [[mounts.default]]
